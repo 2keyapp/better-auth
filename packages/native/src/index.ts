@@ -1,7 +1,7 @@
 import type { BetterAuthPlugin } from "@better-auth/core";
 import { createAuthMiddleware } from "@better-auth/core/api";
 import { attachSessionCookieToCallback } from "./callback-nonce";
-import { flutterAuthorizationProxy } from "./routes";
+import { flutterAuthorizationProxy, nativeSignInSocial } from "./routes";
 import { PACKAGE_VERSION } from "./version";
 
 export {
@@ -17,6 +17,12 @@ export interface AuthNativeOptions {
 	 * the `flutter-origin` request header (legacy header name kept for clients).
 	 */
 	disableOriginOverride?: boolean | undefined;
+	/**
+	 * Extra authorization hosts `/flutter-authorization-proxy` may redirect to
+	 * (e.g. generic OAuth providers). Configured social providers are always
+	 * allowed; any other target is rejected so the proxy is not an open redirect.
+	 */
+	authorizationHosts?: string[] | undefined;
 }
 
 /** @deprecated Use {@link AuthNativeOptions}. */
@@ -133,7 +139,10 @@ export const authNative = (options?: AuthNativeOptions | undefined) => {
 			],
 		},
 		endpoints: {
-			flutterAuthorizationProxy,
+			flutterAuthorizationProxy: flutterAuthorizationProxy({
+				authorizationHosts: options?.authorizationHosts,
+			}),
+			nativeSignInSocial,
 		},
 		options,
 	} satisfies BetterAuthPlugin;

@@ -287,6 +287,104 @@ void main() {
 			await client.dispose();
 		});
 
+		test('nativeSignIn opens /native/sign-in/social without a provider URL', () async {
+			final memory = MemoryAuthStorage();
+			var postedSignIn = false;
+			final client = createAuthClient(
+				baseUrl: 'http://localhost',
+				httpClient: MockClient((request) async {
+					if (request.url.path.endsWith('/sign-in/social')) postedSignIn = true;
+					if (request.url.path.endsWith('/get-session')) {
+						return http.Response(
+							jsonEncode({
+								'user': {'id': '1', 'email': 'a@b.c', 'name': 'A'},
+								'session': {
+									'id': 's',
+									'userId': '1',
+									'token': 't',
+									'expiresAt': DateTime.now()
+											.add(const Duration(hours: 1))
+											.toUtc()
+											.toIso8601String(),
+								},
+							}),
+							200,
+							headers: {'content-type': 'application/json'},
+						);
+					}
+					return http.Response('not found', 404);
+				}),
+				plugin: flutterClient(
+					FlutterClientOptions(
+						scheme: 'myapp',
+						storage: memory,
+						nativeSignIn: true,
+						sessionLauncher: ({
+							required authorizationUrl,
+							required callbackUrl,
+						}) async {
+							expect(authorizationUrl.path, endsWith('/native/sign-in/social'));
+							expect(authorizationUrl.queryParameters['provider'], 'google');
+							expect(authorizationUrl.queryParameters['loginHint'], 'a@b.c');
+							expect(authorizationUrl.toString(), isNot(contains('accounts.google.com')));
+							expect(
+								Uri.parse(authorizationUrl.queryParameters['callbackURL']!)
+										.queryParameters
+										.containsKey(kCallbackNonceParam),
+								isTrue,
+							);
+							return callbackUrl.replace(
+								queryParameters: {
+									...callbackUrl.queryParameters,
+									'cookie': 'better-auth.session_token=xyz; Max-Age=3600',
+								},
+							);
+						},
+					),
+				),
+			);
+
+			final res = await client.signInSocial(
+				provider: 'google',
+				callbackURL: 'http://localhost:5555/callback',
+				extra: {'loginHint': 'a@b.c'},
+			);
+			expect(res.error, isNull);
+			expect(postedSignIn, isFalse);
+			expect(res.data?['cookieCaptured'], isTrue);
+			expect(await client.getCookie(), contains('session_token=xyz'));
+			expect(client.session?.user.email, 'a@b.c');
+			await client.dispose();
+		});
+
+		test('nativeSignIn reports an error sent back to the callback', () async {
+			final client = createAuthClient(
+				baseUrl: 'http://localhost',
+				httpClient: MockClient((_) async => http.Response('not found', 404)),
+				plugin: flutterClient(
+					FlutterClientOptions(
+						scheme: 'myapp',
+						storage: MemoryAuthStorage(),
+						nativeSignIn: true,
+						sessionLauncher: ({
+							required authorizationUrl,
+							required callbackUrl,
+						}) async =>
+								callbackUrl.replace(queryParameters: {
+									...callbackUrl.queryParameters,
+									'error': 'PROVIDER_NOT_FOUND',
+								}),
+					),
+				),
+			);
+			final res = await client.signInSocial(
+				provider: 'nope',
+				callbackURL: 'http://localhost:5555/callback',
+			);
+			expect(res.error?.message, contains('PROVIDER_NOT_FOUND'));
+			await client.dispose();
+		});
+
 		test('createSessionHandoffUrl appends token', () async {
 			final client = createAuthClient(
 				baseUrl: 'http://localhost',

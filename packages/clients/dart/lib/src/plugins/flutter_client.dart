@@ -24,6 +24,7 @@ final class FlutterClientOptions {
 		this.cookiePrefix = 'better-auth',
 		this.disableCache = false,
 		this.sessionLauncher,
+		this.nativeSignIn = false,
 	});
 
 	/// Custom URL scheme registered by the Flutter app (e.g. `myapp`).
@@ -43,6 +44,12 @@ final class FlutterClientOptions {
 
 	/// Opens the OAuth / social browser session. Required for [AuthClient.signInSocial].
 	final AuthSessionLauncher? sessionLauncher;
+
+	/// Open `GET /native/sign-in/social` (server builds the provider URL and
+	/// sets the state cookie) instead of `/flutter-authorization-proxy` with a
+	/// provider login URL in the query, which browsers' phishing detection can
+	/// flag. Needs `@2key/auth-native` with that endpoint on the server.
+	final bool nativeSignIn;
 
 	String get origin => '$scheme://';
 }
@@ -136,6 +143,52 @@ final class FlutterClientPlugin {
 	Future<void> writeCachedSessionJson(String json) async {
 		if (options.disableCache) return;
 		await storage.setItem(_sessionCacheName, json);
+	}
+
+	/// Native sign-in: opens `GET /native/sign-in/social` and stores the cookie
+	/// from the callback. Returns `true` when a session cookie was captured.
+	Future<bool> completeNativeSignIn({
+		required String authBaseUrl,
+		required String provider,
+		required String callbackURL,
+		Map<String, String> query = const {},
+	}) async {
+		final launcher = options.sessionLauncher;
+		if (launcher == null) {
+			throw StateError(
+				'sessionLauncher is required for social sign-in. '
+				'Pass an AuthSessionLauncher in FlutterClientOptions.',
+			);
+		}
+		final callbackUrl = resolveCallbackUrl(callbackURL);
+		final start = Uri.parse('$authBaseUrl/native/sign-in/social').replace(
+			queryParameters: {
+				...query,
+				'provider': provider,
+				'callbackURL': callbackURL,
+			},
+		);
+		final resultUrl = await launcher(
+			authorizationUrl: start,
+			callbackUrl: callbackUrl,
+		);
+		return _captureCallbackCookie(callbackUrl, resultUrl);
+	}
+
+	Future<bool> _captureCallbackCookie(Uri callbackUrl, Uri? resultUrl) async {
+		if (resultUrl == null) return false;
+		if (!callbackNonceMatches(expected: callbackUrl, actual: resultUrl)) {
+			return false;
+		}
+		final error = resultUrl.queryParameters['error'];
+		if (error != null && error.isNotEmpty) {
+			throw StateError('Sign-in failed: $error');
+		}
+		final cookieParam = resultUrl.queryParameters['cookie'];
+		if (cookieParam == null || cookieParam.isEmpty) return false;
+		final prev = await storage.getItem(_cookieName);
+		await storage.setItem(_cookieName, mergeSetCookie(cookieParam, prev));
+		return true;
 	}
 
 	/// Runs the OAuth authorization proxy flow and stores the returned cookie.

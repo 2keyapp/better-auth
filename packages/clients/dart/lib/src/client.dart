@@ -185,6 +185,29 @@ final class AuthClient implements AuthRequestClient {
 		);
 		body['callbackURL'] = resolvedCallback.toString();
 
+		if (flutterPlugin.options.nativeSignIn) {
+			try {
+				final captured = await flutterPlugin.completeNativeSignIn(
+					authBaseUrl: _authBase.toString(),
+					provider: provider,
+					callbackURL: resolvedCallback.toString(),
+					query: {
+						for (final e in (extra ?? const <String, Object?>{}).entries)
+							if (e.value is String || e.value is bool)
+								e.key: e.value.toString()
+							else if (e.value is List)
+								e.key: (e.value as List).join(','),
+					},
+				);
+				if (captured) await getSession();
+				return AuthResponse(
+					data: {'redirect': true, 'cookieCaptured': captured},
+				);
+			} catch (e) {
+				return AuthResponse(error: AuthError(message: e.toString(), raw: e));
+			}
+		}
+
 		final result = await postJson('/sign-in/social', body);
 		if (result.error != null) return result;
 

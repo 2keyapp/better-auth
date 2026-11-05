@@ -97,4 +97,98 @@ describe("flutter server plugin", () => {
 		);
 		expect(res.status).toBe(400);
 	});
+
+	describe("native social sign-in (GET /native/sign-in/social)", () => {
+		const setup = () =>
+			getTestInstance({
+				plugins: [flutter()],
+				socialProviders: {
+					google: { clientId: "test-client", clientSecret: "test-secret" },
+				},
+				trustedOrigins: ["myapp://", "http://localhost:*"],
+			});
+		const signIn = async (query: string) => {
+			const { auth } = await setup();
+			const ctx = await auth.$context;
+			return auth.handler(
+				new Request(`${ctx.baseURL}/native/sign-in/social?${query}`, {
+					method: "GET",
+				}),
+			);
+		};
+
+		it("redirects to the provider and sets the state cookie in the browser", async () => {
+			const res = await signIn(
+				`provider=google&callbackURL=${encodeURIComponent("http://localhost:5555/callback?ba_nonce=n1")}`,
+			);
+			expect(res.status).toBe(302);
+			const location = new URL(res.headers.get("location")!);
+			expect(location.origin).toBe("https://accounts.google.com");
+			expect(location.searchParams.get("state")).toBeTruthy();
+			expect(res.headers.get("set-cookie") ?? "").toContain("state");
+		});
+
+		it("rejects an untrusted callbackURL", async () => {
+			const res = await signIn(
+				`provider=google&callbackURL=${encodeURIComponent("https://evil.example/cb")}`,
+			);
+			expect(res.status).toBe(403);
+		});
+
+		it("rejects an untrusted errorCallbackURL", async () => {
+			const res = await signIn(
+				`provider=google&callbackURL=${encodeURIComponent("http://localhost:5555/callback")}&errorCallbackURL=${encodeURIComponent("https://evil.example/err")}`,
+			);
+			expect(res.status).toBe(403);
+		});
+
+		it("sends an unknown provider back to the app callback with an error", async () => {
+			const res = await signIn(
+				`provider=nope&callbackURL=${encodeURIComponent("http://localhost:5555/callback?ba_nonce=n1")}`,
+			);
+			expect(res.status).toBe(302);
+			const location = new URL(res.headers.get("location")!);
+			expect(location.origin).toBe("http://localhost:5555");
+			expect(location.searchParams.get("ba_nonce")).toBe("n1");
+			expect(location.searchParams.get("error")).toBeTruthy();
+		});
+	});
+
+	describe("authorization proxy targets", () => {
+		const proxy = async (target: string, authorizationHosts?: string[]) => {
+			const { auth } = await getTestInstance({
+				plugins: [flutter({ authorizationHosts })],
+				socialProviders: {
+					google: { clientId: "test-client", clientSecret: "test-secret" },
+				},
+				trustedOrigins: ["myapp://"],
+			});
+			const ctx = await auth.$context;
+			return auth.handler(
+				new Request(
+					`${ctx.baseURL}/flutter-authorization-proxy?authorizationURL=${encodeURIComponent(target)}`,
+					{ method: "GET" },
+				),
+			);
+		};
+
+		it("redirects to a configured provider", async () => {
+			const res = await proxy(
+				"https://accounts.google.com/o/oauth2/v2/auth?state=s1",
+			);
+			expect(res.status).toBe(302);
+		});
+
+		it("refuses any other https site (no open redirect)", async () => {
+			const res = await proxy("https://evil.example/login?state=s1");
+			expect(res.status).toBe(400);
+		});
+
+		it("allows extra hosts from authorizationHosts", async () => {
+			const res = await proxy("https://sso.example.com/authorize?state=s1", [
+				"sso.example.com",
+			]);
+			expect(res.status).toBe(302);
+		});
+	});
 });
