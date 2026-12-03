@@ -19,23 +19,44 @@ export type TokenEndpointAuth =
 	| {
 			method: "private_key_jwt";
 			getClientAssertion: ClientAssertionGetter;
+	  }
+	| {
+			method: "custom";
+			/**
+			 * Customize the token request after standard grant parameters are set.
+			 */
+			customizeRequest: TokenEndpointRequestHook;
 	  };
 
 export type TokenEndpointAuthMethod = TokenEndpointAuth["method"];
 
 export type TokenEndpointSecretAuthentication = "basic" | "post";
 
-export interface TokenEndpointClientOptions {
-	clientId?: string | string[] | undefined;
-	clientSecret?: string | undefined;
-}
-
-export interface ApplyTokenEndpointAuthInput {
+/**
+ * Mutable token request state passed to a custom authentication strategy.
+ */
+export interface TokenEndpointRequestContext {
 	body: URLSearchParams;
 	headers: Record<string, string>;
 	options: TokenEndpointClientOptions;
 	tokenEndpoint: string;
 	grantType: ClientAssertionGrantType;
+}
+
+/**
+ * Applies provider-specific authentication to a token request.
+ */
+export type TokenEndpointRequestHook = (
+	context: TokenEndpointRequestContext,
+) => void | Promise<void>;
+
+export interface TokenEndpointClientOptions {
+	clientId?: string | string[] | undefined;
+	clientSecret?: string | undefined;
+}
+
+export interface ApplyTokenEndpointAuthInput
+	extends TokenEndpointRequestContext {
 	tokenEndpointAuth?: TokenEndpointAuth | undefined;
 	authentication?: TokenEndpointSecretAuthentication | undefined;
 }
@@ -146,6 +167,29 @@ function assertCompleteManualClientAssertion(body: URLSearchParams) {
 	}
 }
 
+/**
+ * Lets a custom hook read and write header names in any casing. Every access
+ * lands on the lowercase name the request builders use, so the hook's last
+ * write replaces a caller header instead of being sent next to it.
+ */
+function caseInsensitiveHeaders(headers: Record<string, string>) {
+	const lower = (key: string | symbol) =>
+		typeof key === "string" ? key.toLowerCase() : key;
+	// Reads fall back to the original key, so inherited methods such as hasOwnProperty still resolve.
+	const existing = (key: string | symbol) =>
+		Object.prototype.hasOwnProperty.call(headers, lower(key))
+			? lower(key)
+			: key;
+	return new Proxy(headers, {
+		get: (target, key) => Reflect.get(target, existing(key)),
+		set: (target, key, value) => Reflect.set(target, lower(key), value),
+		has: (target, key) => Reflect.has(target, existing(key)),
+		deleteProperty: (target, key) => Reflect.deleteProperty(target, lower(key)),
+		getOwnPropertyDescriptor: (target, key) =>
+			Reflect.getOwnPropertyDescriptor(target, existing(key)),
+	});
+}
+
 export async function applyTokenEndpointAuth({
 	body,
 	headers,
@@ -171,6 +215,18 @@ export async function applyTokenEndpointAuth({
 
 	const auth =
 		tokenEndpointAuth ?? getDefaultTokenEndpointAuth(options, authentication);
+
+	if (auth.method === "custom") {
+		await auth.customizeRequest({
+			body,
+			headers: caseInsensitiveHeaders(headers),
+			options,
+			tokenEndpoint,
+			grantType,
+		});
+		assertCompleteManualClientAssertion(body);
+		return;
+	}
 
 	if (auth.method === "private_key_jwt") {
 		assertNoClientSecret(auth.method, options, body);

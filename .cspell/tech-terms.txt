@@ -9,6 +9,7 @@ seqno
 MyISAM
 attnum
 attrelid
+atttypid
 indisunique
 indisvalid
 indexrelid
@@ -68,6 +69,7 @@ GHEOF
 denoland
 zizmor
 zizmorcore
+artipacked
 IMDS
 WHATWG
 CIMD
@@ -82,3 +84,4 @@ pjpeg
 styl
 vbscript
 unvalidated
+describedby

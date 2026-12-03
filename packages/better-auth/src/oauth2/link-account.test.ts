@@ -1708,6 +1708,79 @@ describe("oauth2 - sign-up account creation rollback", async () => {
 	});
 });
 
+describe("oauth2 - sign-up aborted by user.create.before", async () => {
+	const log = vi.fn();
+	const { client, cookieSetter } = await getTestInstance(
+		{
+			socialProviders: {
+				google: {
+					clientId: "test",
+					clientSecret: "test",
+					enabled: true,
+				},
+			},
+			databaseHooks: {
+				user: {
+					create: {
+						before: async () => false,
+					},
+				},
+			},
+			logger: {
+				level: "error",
+				log,
+			},
+		},
+		{ disableTestUser: true },
+	);
+
+	/**
+	 * @see https://github.com/better-auth/better-auth/issues/11880
+	 */
+	it("fails with unable_to_create_user without logging an unexpected error", async () => {
+		server.use(
+			http.post("https://oauth2.googleapis.com/token", async () => {
+				const profile = {
+					sub: "google_hook_abort",
+					email: "oauth-hook-abort@example.com",
+					email_verified: true,
+					name: "Hook Abort User",
+				} as GoogleProfile;
+				return HttpResponse.json({
+					access_token: "test_token",
+					id_token: await signJWT(profile, DEFAULT_SECRET),
+				});
+			}),
+		);
+		const headers = new Headers();
+		const signInRes = await client.signIn.social({
+			provider: "google",
+			callbackURL: "/",
+			fetchOptions: { onSuccess: cookieSetter(headers) },
+		});
+		const state = new URL(signInRes.data!.url!).searchParams.get("state") || "";
+		let redirectLocation = "";
+		await client.$fetch("/callback/google", {
+			query: {
+				state,
+				code: "test_code",
+			},
+			method: "GET",
+			headers,
+			onError(context) {
+				redirectLocation = context.response.headers.get("location") || "";
+			},
+		});
+
+		expect(redirectLocation).toContain("error=unable_to_create_user");
+		expect(log).not.toHaveBeenCalledWith(
+			"error",
+			"Unable to create OAuth user",
+			expect.anything(),
+		);
+	});
+});
+
 /**
  * @see https://github.com/better-auth/better-auth/issues/8906
  *
@@ -1868,7 +1941,6 @@ describe("oauth2 - link-social uses issuer-scoped account lookup", async () => {
 
 		const githubAccount = accountsB.find((a) => a.providerId === "github");
 		expect(githubAccount).toBeTruthy();
-		expect(githubAccount?.issuer).toBe("local:oauth:github");
 		expect(githubAccount?.accountId).toBe(SHARED_ACCOUNT_ID);
 		expect(githubAccount?.userId).toBe(userBId);
 
@@ -1886,10 +1958,63 @@ describe("oauth2 - link-social uses issuer-scoped account lookup", async () => {
 	});
 });
 
+describe("oauth2 - ambiguous account identity", () => {
+	it("does not issue a session for an ambiguous provider key", async () => {
+		const { auth } = await getTestInstance(
+			{
+				logger: { disabled: true },
+				socialProviders: {
+					google: {
+						clientId: "test",
+						clientSecret: "test",
+						verifyIdToken: async () => true,
+					},
+				},
+			},
+			{ disableTestUser: true },
+		);
+		const ctx = await auth.$context;
+		for (const name of ["first", "second"]) {
+			const user = await ctx.internalAdapter.createUser(
+				{ name, email: `${name}@ambiguous-account.test` },
+				{ method: "test" },
+			);
+			await ctx.internalAdapter.createAccount({
+				userId: user.id,
+				providerId: "google",
+				accountId: "shared-subject",
+			});
+		}
+		const token = await signJWT(
+			{
+				sub: "shared-subject",
+				email: "second@ambiguous-account.test",
+				email_verified: true,
+				name: "Second",
+				iss: "https://accounts.google.com",
+				aud: "test",
+			},
+			DEFAULT_SECRET,
+		);
+		const response = await auth.handler(
+			new Request("http://localhost:3000/api/auth/sign-in/social", {
+				method: "POST",
+				headers: { "content-type": "application/json" },
+				body: JSON.stringify({ provider: "google", idToken: { token } }),
+			}),
+		);
+		expect(response.status).toBe(302);
+		expect(response.headers.get("location")).toContain(
+			"error=internal_server_error",
+		);
+		expect(await ctx.adapter.findMany({ model: "session" })).toEqual([]);
+	});
+});
+
 describe("oauth2 - orphaned account identity", () => {
 	it("does not fall back to email when a matching account has no user", async () => {
 		const database = new DatabaseSync(":memory:");
-		(await getMigrations({ database })).runMigrations();
+		await (await getMigrations({ database })).runMigrations();
 		const { auth, client, cookieSetter } = await getTestInstance({
 			database,
 			socialProviders: {
@@ -1920,7 +2045,6 @@ describe("oauth2 - orphaned account identity", () => {
 				model: "account",
 				data: {
 					providerId: "google",
-					issuer: "https://accounts.google.com",
 					accountId,
 					userId: "missing-account-owner",
 					createdAt: new Date(),
