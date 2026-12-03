@@ -1,0 +1,7 @@
+{
+	"name": "./packages/mongo-adapter",
+	"branch": "release-mongo-adapter",
+	"sourceCommit": "a518b6b1aec9451abd0698c7ec6c6be49c5dfa8c",
+	"sourceBranch": "main",
+	"builtAt": "2026-12-03T11:01:48.476Z"
+}
