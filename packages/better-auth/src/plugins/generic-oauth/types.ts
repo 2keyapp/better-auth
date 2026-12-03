@@ -49,20 +49,6 @@ export interface GenericOAuthConfig<ID extends string = string> {
 		  ) => Awaitable<string | number>)
 		| undefined;
 	/**
-	 * Stable issuer namespace paired with the provider account ID.
-	 *
-	 * Discovery providers use the discovered issuer by default. Set this for
-	 * providers without discovery, provider aliases that share one identity
-	 * namespace, or tenant-specific issuers derived from verified provider data.
-	 * The resolver must not use unverified request input.
-	 */
-	accountIssuer?:
-		| string
-		| ((
-				context: OAuthAccountKeyContext<GenericOAuthUserInfo>,
-		  ) => Awaitable<string>)
-		| undefined;
-	/**
 	 * URL to fetch OAuth 2.0 configuration.
 	 * If provided, the authorization and token endpoints will be fetched from this URL.
 	 */
@@ -261,12 +247,15 @@ export interface GenericOAuthConfig<ID extends string = string> {
 	 */
 	authentication?: ("basic" | "post") | undefined;
 	/**
-	 * Custom headers to include in the discovery request.
+	 * Custom headers to include in the discovery request, and in the JWKS request when
+	 * `jwks_uri` has the same origin as `discoveryUrl`. When set, discovery follows
+	 * redirects only within that origin and fails on a redirect to another origin.
 	 * Useful for providers like Epic that require specific headers (e.g., Epic-Client-ID).
 	 */
 	discoveryHeaders?: Record<string, string> | undefined;
 	/**
-	 * Custom headers to include in the authorization request.
+	 * Custom headers to include in token endpoint requests: the authorization
+	 * code exchange and token refresh.
 	 * Useful for providers like Qonto that require specific headers (e.g., X-Qonto-Staging-Token for local development).
 	 */
 	authorizationHeaders?: Record<string, string> | undefined;

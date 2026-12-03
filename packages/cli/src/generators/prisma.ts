@@ -1,15 +1,25 @@
 import { existsSync } from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
-import type { ResolvedDBTableIndex } from "@better-auth/core/db/internal";
+import type {
+	ExpectedSchema,
+	IntrospectedTable,
+	ResolvedDBTableIndex,
+} from "@better-auth/core/db/internal";
 import {
+	diffSchema,
+	formatSchemaFinding,
 	getDatabaseIndexStringLength,
 	getPortableDatabaseIdentifierKey,
 	resolveDatabaseSchemaIndexes,
 } from "@better-auth/core/db/internal";
 import { BetterAuthError } from "@better-auth/core/error";
 import { capitalizeFirstLetter } from "@better-auth/core/utils/string";
-import { produceSchema } from "@mrleebo/prisma-ast";
+import type { KeyValue, Model } from "@mrleebo/prisma-ast";
+import {
+	getSchema as parsePrismaSchema,
+	produceSchema,
+} from "@mrleebo/prisma-ast";
 import { initGetFieldName, initGetModelName } from "better-auth/adapters";
 import type { DBFieldType } from "better-auth/db";
 import { getAuthTables } from "better-auth/db";
@@ -18,6 +28,32 @@ import type { SchemaGenerator } from "./types";
 
 function isRecord(value: unknown): value is Record<string, unknown> {
 	return typeof value === "object" && value !== null;
+}
+
+/**
+ * Each field of a Prisma model with its `@relation` name and, on the side that
+ * stores the foreign key, its `fields`. Prisma pairs the two sides by name.
+ */
+function readRelations(model: Model | null | undefined) {
+	return (model?.properties ?? []).flatMap((property) => {
+		if (property.type !== "field") return [];
+		const args =
+			property.attributes
+				?.find((attribute) => attribute.name === "relation")
+				?.args?.map((arg) => arg.value) ?? [];
+		const keyed = (key: string) =>
+			args.find((arg): arg is KeyValue => isRecord(arg) && arg.key === key)
+				?.value;
+		const fields = keyed("fields");
+		return {
+			type: property.fieldType,
+			name: args.find((arg) => typeof arg === "string") ?? keyed("name"),
+			fields:
+				typeof fields === "object" && fields !== null && "args" in fields
+					? fields.args
+					: [],
+		};
+	});
 }
 
 function parsePrismaStringLiteral(value: unknown) {
@@ -99,6 +135,40 @@ function prismaIndexMatches(
 			(column, position) => column === configured.columns[position],
 		)
 	);
+}
+
+/**
+ * The models an existing schema declares, read the way the comparison wants
+ * them: each model by name, each scalar or enum field by name. A relation
+ * field is not a column and is skipped.
+ */
+function introspectPrismaSchema(schemaPrisma: string): IntrospectedTable[] {
+	const models = parsePrismaSchema(schemaPrisma).list.filter(
+		(block) => block.type === "model",
+	);
+	const modelNames = new Set(models.map((model) => model.name));
+	return models.map((model) => ({
+		name: model.name,
+		columns: model.properties.flatMap((property) => {
+			if (property.type !== "field") return [];
+			const relation =
+				(typeof property.fieldType === "string" &&
+					modelNames.has(property.fieldType)) ||
+				property.attributes?.some((attribute) => attribute.name === "relation");
+			if (relation) return [];
+			return [
+				{
+					name: property.name,
+					nullable: property.optional === true,
+					hasDefault:
+						property.attributes?.some(
+							(attribute) =>
+								attribute.name === "default" || attribute.name === "updatedAt",
+						) ?? false,
+				},
+			];
+		}),
+	}));
 }
 
 export const generatePrismaSchema: SchemaGenerator = async ({
@@ -189,6 +259,17 @@ export const generatePrismaSchema: SchemaGenerator = async ({
 		});
 	}
 
+	const expectedModels: ExpectedSchema = {};
+	for (const table in tables) {
+		if (isMigrationDisabled(table)) continue;
+		const customModelName = tables[table]?.modelName || table;
+		const modelName = capitalizeFirstLetter(getModelName(customModelName));
+		const entry = (expectedModels[modelName] ??= { fields: {} });
+		for (const [field, attr] of Object.entries(tables[table]?.fields ?? {})) {
+			entry.fields[attr.fieldName || field] = attr;
+		}
+	}
+
 	const manyToManyRelations = new Map();
 
 	for (const table in tables) {
@@ -196,8 +277,7 @@ export const generatePrismaSchema: SchemaGenerator = async ({
 			continue;
 		}
 		const fields = tables[table]?.fields;
-		for (const field in fields) {
-			const attr = fields[field]!;
+		for (const attr of Object.values(fields ?? {})) {
 			if (attr.references) {
 				const referencedOriginalModel = attr.references.model;
 				if (isMigrationDisabled(referencedOriginalModel)) {
@@ -232,8 +312,7 @@ export const generatePrismaSchema: SchemaGenerator = async ({
 		const modelName = capitalizeFirstLetter(getModelName(customModelName));
 		indexedFields.set(modelName, []);
 
-		for (const field in fields) {
-			const attr = fields[field]!;
+		for (const [field, attr] of Object.entries(fields ?? {})) {
 			if (attr.index && !attr.unique) {
 				const fieldName = attr.fieldName || field;
 				indexedFields.get(modelName)!.push(fieldName);
@@ -347,8 +426,7 @@ export const generatePrismaSchema: SchemaGenerator = async ({
 				}
 			}
 
-			for (const field in fields) {
-				const attr = fields[field]!;
+			for (const [field, attr] of Object.entries(fields ?? {})) {
 				const fieldName = attr.fieldName || field;
 				const useUUIDs = options.advanced?.database?.generateId === "uuid";
 				const useNumberId = options.advanced?.database?.generateId === "serial";
@@ -630,8 +708,9 @@ export const generatePrismaSchema: SchemaGenerator = async ({
 					// Find the FK field on the related model that points to this model
 					const relatedTableName = Object.keys(tables).find(
 						(key) =>
-							capitalizeFirstLetter(tables[key]?.modelName || key) ===
-							relatedModel,
+							capitalizeFirstLetter(
+								getModelName(tables[key]?.modelName || key),
+							) === relatedModel,
 					);
 					const relatedFields = relatedTableName
 						? tables[relatedTableName]?.fields
@@ -642,7 +721,7 @@ export const generatePrismaSchema: SchemaGenerator = async ({
 							getModelName(fieldAttr.references.model) ===
 								getModelName(originalTableName),
 					);
-					const [_fieldKey, fkFieldAttr] = fkField || [];
+					const [fkFieldKey, fkFieldAttr] = fkField || [];
 					const isUnique = fkFieldAttr?.unique === true;
 
 					const fieldName =
@@ -653,10 +732,53 @@ export const generatePrismaSchema: SchemaGenerator = async ({
 						name: fieldName,
 						within: prismaModel?.properties,
 					});
-					if (!existingField) {
-						builder
-							.model(modelName)
-							.field(fieldName, `${relatedModel}${isUnique ? "?" : "[]"}`);
+					// Users may name the back-relation anything, so pair it by relation
+					// name with the field that stores this foreign key. A missing one
+					// takes that relation name, or Prisma cannot pair the two sides.
+					const foreignKey = fkFieldAttr?.fieldName || fkFieldKey;
+					const relationsToThisModel = readRelations(
+						builder.findByType("model", { name: relatedModel }),
+					).filter(
+						(relation) =>
+							relation.type === modelName &&
+							relation.fields.some((field) => field === foreignKey),
+					);
+					// Better Auth writes `fields: [foreignKey]`, so a compound relation
+					// only counts when the schema has no such relation.
+					const exactRelations = relationsToThisModel.filter(
+						(relation) => relation.fields.length === 1,
+					);
+					const relationNames = (
+						exactRelations.length ? exactRelations : relationsToThisModel
+					).map((relation) => relation.name);
+					const backRelationNames = readRelations(prismaModel)
+						.filter(
+							(relation) =>
+								relation.type === relatedModel && relation.fields.length === 0,
+						)
+						.map((relation) => relation.name);
+					// With no relation in the schema yet, this run generates an unnamed one.
+					const unpairedNames = (
+						relationNames.length ? relationNames : [undefined]
+					).filter((name) => !backRelationNames.includes(name));
+					if (!unpairedNames.length) continue;
+					if (unpairedNames.length > 1) {
+						throw new BetterAuthError(
+							`Model "${relatedModel}" has several relations to "${modelName}" through "${foreignKey}" without a back-relation: ${unpairedNames.map((name) => name ?? "an unnamed relation").join(", ")}.`,
+						);
+					}
+					const [relationName] = unpairedNames;
+					if (existingField) {
+						throw new BetterAuthError(
+							`Model "${modelName}" needs a back-relation for ${relationName ?? "the unnamed relation"} from "${relatedModel}", but its field "${fieldName}" is already taken.`,
+						);
+					}
+					const backRelation = builder
+						.model(modelName)
+						.field(fieldName, `${relatedModel}${isUnique ? "?" : "[]"}`);
+					if (relationName !== undefined) {
+						// The parsed name is the quoted literal from the schema.
+						backRelation.attribute(`relation(${relationName})`);
 					}
 				}
 			}
@@ -714,10 +836,19 @@ export const generatePrismaSchema: SchemaGenerator = async ({
 
 	const schemaChanged = schema.trim() !== schemaPrisma.trim();
 
+	// Columns the existing schema requires that Better Auth never writes. The
+	// generated code keeps them, so the user has to relax them by hand.
+	const schemaProblems = schemaPrismaExist
+		? diffSchema(expectedModels, introspectPrismaSchema(schemaPrisma))
+				.filter((finding) => finding.kind === "unexpected-required-column")
+				.map((finding) => formatSchemaFinding(finding, "prisma"))
+		: [];
+
 	return {
 		code: schemaChanged ? schema : "",
 		fileName: filePath,
 		overwrite: schemaPrismaExist && schemaChanged,
+		schemaProblems,
 	};
 };
 

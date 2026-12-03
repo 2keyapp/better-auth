@@ -11,6 +11,7 @@ import { APIError, BASE_ERROR_CODES } from "@better-auth/core/error";
 import * as z from "zod";
 import { hasServerSessionStore } from "../../context/store-capabilities";
 import {
+	createSessionStore,
 	decodeCookieCache,
 	deleteSessionCookie,
 	expireCookie,
@@ -33,6 +34,8 @@ export const getSession = <Option extends BetterAuthOptions>() =>
 			operationId: "getSession",
 			query: getSessionQuerySchema,
 			requireHeaders: true,
+			// POST only triggers a refresh, so a bodyless one must not hit the media type check.
+			disableBody: true,
 			metadata: {
 				openapi: {
 					operationId: "getSession",
@@ -70,6 +73,8 @@ export const getSession = <Option extends BetterAuthOptions>() =>
 		} | null> => {
 			ctx.setHeader("cache-control", "no-store");
 			ctx.setHeader("pragma", "no-cache");
+			// Hooks may read the session only when this request returns one.
+			ctx.context.session = null;
 
 			const deferSessionRefresh =
 				ctx.context.options.session?.deferSessionRefresh;
@@ -83,12 +88,14 @@ export const getSession = <Option extends BetterAuthOptions>() =>
 			}
 
 			try {
+				const cookieCacheEnabled =
+					ctx.context.options.session?.cookieCache?.enabled === true;
 				const sessionCookieToken = await ctx.getSignedCookie(
 					ctx.context.authCookies.sessionToken.name,
 					ctx.context.secret,
 				);
 
-				if (!sessionCookieToken) {
+				if (!sessionCookieToken && cookieCacheEnabled) {
 					return null;
 				}
 
@@ -96,11 +103,25 @@ export const getSession = <Option extends BetterAuthOptions>() =>
 					ctx,
 					ctx.context.authCookies.sessionData.name,
 				);
+				if (sessionDataCookie && !cookieCacheEnabled) {
+					const sessionStore = createSessionStore(
+						ctx.context.authCookies.sessionData.name,
+						ctx.context.authCookies.sessionData.attributes,
+						ctx,
+					);
+					sessionStore.setCookies(sessionStore.clean());
+				}
+				if (!sessionCookieToken) {
+					return null;
+				}
 
-				const sessionDataPayload = sessionDataCookie
-					? await decodeCookieCache(ctx, sessionDataCookie)
-					: null;
-				if (sessionDataCookie && !sessionDataPayload) {
+				const shouldUseCookieCache =
+					cookieCacheEnabled && !ctx.query?.disableCookieCache;
+				const sessionDataPayload =
+					shouldUseCookieCache && sessionDataCookie
+						? await decodeCookieCache(ctx, sessionDataCookie)
+						: null;
+				if (shouldUseCookieCache && sessionDataCookie && !sessionDataPayload) {
 					expireCookie(ctx, ctx.context.authCookies.sessionData);
 				}
 
@@ -112,11 +133,7 @@ export const getSession = <Option extends BetterAuthOptions>() =>
 				/**
 				 * If session data is present in the cookie, check if it should be used or refreshed
 				 */
-				if (
-					sessionDataPayload?.session &&
-					ctx.context.options.session?.cookieCache?.enabled &&
-					!ctx.query?.disableCookieCache
-				) {
+				if (sessionDataPayload?.session) {
 					const session = sessionDataPayload.session;
 
 					let shouldExpireCookieCache =
@@ -273,7 +290,6 @@ export const getSession = <Option extends BetterAuthOptions>() =>
 
 				const session =
 					await ctx.context.internalAdapter.findSession(sessionCookieToken);
-				ctx.context.session = session;
 				if (!session || session.session.expiresAt < new Date()) {
 					deleteSessionCookie(ctx);
 					if (session) {
@@ -289,6 +305,7 @@ export const getSession = <Option extends BetterAuthOptions>() =>
 					}
 					return ctx.json(null);
 				}
+				ctx.context.session = session;
 				/**
 				 * We don't need to update the session if the user doesn't want to be remembered
 				 * or if the session refresh is disabled
@@ -412,6 +429,7 @@ export const getSession = <Option extends BetterAuthOptions>() =>
 					user: User<Option["user"], Option["plugins"]>;
 				});
 			} catch (error) {
+				ctx.context.session = null;
 				if (isAPIError(error)) {
 					throw error;
 				}
@@ -419,6 +437,7 @@ export const getSession = <Option extends BetterAuthOptions>() =>
 				throw APIError.from(
 					"INTERNAL_SERVER_ERROR",
 					BASE_ERROR_CODES.FAILED_TO_GET_SESSION,
+					{ cause: error },
 				);
 			}
 		},
@@ -732,6 +751,15 @@ export const revokeSession = createAuthEndpoint(
 					code: "INTERNAL_SERVER_ERROR",
 				});
 			}
+			const remaining = await ctx.context.internalAdapter.findSession(token);
+			if (remaining) {
+				return ctx.json({
+					status: false,
+				});
+			}
+		}
+		if (token === ctx.context.session.session.token) {
+			deleteSessionCookie(ctx);
 		}
 		return ctx.json({
 			status: true,
@@ -790,6 +818,7 @@ export const revokeSessions = createAuthEndpoint(
 				code: "INTERNAL_SERVER_ERROR",
 			});
 		}
+		deleteSessionCookie(ctx);
 		return ctx.json({
 			status: true,
 		});
