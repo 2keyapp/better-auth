@@ -184,6 +184,38 @@ describe("flutter server plugin", () => {
 			expect(res.status).toBe(400);
 		});
 
+		it("does not sign a state this server did not issue", async () => {
+			const res = await proxy(
+				"https://accounts.google.com/o/oauth2/v2/auth?state=forged",
+			);
+			expect(res.status).toBe(302);
+			expect(res.headers.get("set-cookie") ?? "").not.toContain("state=");
+		});
+
+		it("signs a state this server issued", async () => {
+			const { auth } = await getTestInstance({
+				plugins: [flutter()],
+				socialProviders: {
+					google: { clientId: "test-client", clientSecret: "test-secret" },
+				},
+				trustedOrigins: ["myapp://"],
+			});
+			const ctx = await auth.$context;
+			const { url } = await auth.api.signInSocial({
+				body: { provider: "google", callbackURL: "myapp://done" },
+			});
+			const state = new URL(url!).searchParams.get("state");
+			const res = await auth.handler(
+				new Request(
+					`${ctx.baseURL}/flutter-authorization-proxy?authorizationURL=${encodeURIComponent(url!)}`,
+					{ method: "GET" },
+				),
+			);
+			expect(res.status).toBe(302);
+			expect(state).toBeTruthy();
+			expect(res.headers.get("set-cookie") ?? "").toContain("state=");
+		});
+
 		it("allows extra hosts from authorizationHosts", async () => {
 			const res = await proxy("https://sso.example.com/authorize?state=s1", [
 				"sso.example.com",

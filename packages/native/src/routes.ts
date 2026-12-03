@@ -1,5 +1,10 @@
-import { HIDE_METADATA } from "better-auth";
-import { APIError, createAuthEndpoint, signInSocial } from "better-auth/api";
+import { getAuthStateVerificationIdentifier, HIDE_METADATA } from "better-auth";
+import {
+	APIError,
+	createAuthEndpoint,
+	isAPIError,
+	signInSocial,
+} from "better-auth/api";
 import { parseSetCookieHeader, toCookieOptions } from "better-auth/cookies";
 import * as z from "zod";
 
@@ -80,10 +85,9 @@ export const nativeSignInSocial = createAuthEndpoint(
 		} catch (e) {
 			// Send the failure back to the (already validated) app callback so the
 			// app can report it instead of waiting for a browser that never returns.
-			const code =
-				e instanceof APIError
-					? (e.body?.code ?? e.body?.message ?? "sign_in_failed")
-					: "sign_in_failed";
+			const code = isAPIError(e)
+				? (e.body?.code ?? e.body?.message ?? "sign_in_failed")
+				: "sign_in_failed";
 			const target = new URL(
 				q.errorCallbackURL ?? q.callbackURL,
 				ctx.context.baseURL,
@@ -206,6 +210,16 @@ export const flutterAuthorizationProxy = (
 				throw new APIError("BAD_REQUEST", {
 					message: "Unexpected error",
 				});
+			}
+			// Only sign a state this server issued and still holds; otherwise the
+			// proxy would mint a signed state cookie for an attacker-chosen value
+			// (upstream GHSA-4wq4-2ppv-q3hg, fixed in @better-auth/expo 1.7.16).
+			const verification =
+				await ctx.context.internalAdapter.findVerificationValue(
+					getAuthStateVerificationIdentifier(state),
+				);
+			if (!verification || new Date(verification.expiresAt) < new Date()) {
+				return ctx.redirect(authorizationURL);
 			}
 			const stateCookie = ctx.context.createAuthCookie("state", {
 				maxAge: 5 * 60, // 5 minutes
