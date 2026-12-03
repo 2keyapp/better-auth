@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { actionCovers } from "./action";
 import { authorize } from "./authorize";
-import { dnsPrefixSubset } from "./scope";
+import { dnsPrefixSubset, scopeValueSubset, scopeValuesOverlap } from "./scope";
 import { assertSubset } from "./subset";
 import type { CapabilitySet, Catalog } from "./types";
 
@@ -173,5 +173,96 @@ describe("authorize", () => {
 		expect(
 			authorize(grants, "acl.service", { service: "rdp" }, authCatalog).ok,
 		).toBe(false);
+	});
+});
+
+describe("unknown algebra fails closed", () => {
+	// A catalog may name an algebra this build does not implement (a typo, or
+	// a newer catalog). Nothing may pass because of it.
+	const bogus =
+		"bogus" as unknown as Catalog["scopeDimensions"][number]["algebra"];
+	const withBogus: Catalog = {
+		...catalog,
+		scopeDimensions: [
+			...catalog.scopeDimensions,
+			{ dimension: "stage", algebra: bogus },
+		],
+	};
+
+	it("never treats a child as a subset", () => {
+		expect(scopeValueSubset("prod", "dev", bogus)).toBe(false);
+		const result = assertSubset(
+			[
+				{
+					action: "machine.connect",
+					scope: { stage: "prod" },
+					delegable: false,
+				},
+			],
+			[{ action: "machine.connect", scope: { stage: "dev" }, delegable: true }],
+			withBogus,
+		);
+		expect(result.ok).toBe(false);
+	});
+
+	it("never authorizes through an allow it cannot evaluate", () => {
+		const result = authorize(
+			[
+				{
+					action: "machine.connect",
+					scope: { stage: "dev" },
+					delegable: false,
+				},
+			],
+			"machine.connect",
+			{ stage: "prod" },
+			withBogus,
+		);
+		expect(result.ok).toBe(false);
+	});
+
+	it("keeps applying a deny it cannot evaluate", () => {
+		const result = authorize(
+			[
+				{ action: "machine.connect", scope: {}, delegable: false },
+				{
+					action: "machine.connect",
+					scope: { stage: "dev" },
+					delegable: false,
+					effect: "deny",
+				},
+			],
+			"machine.connect",
+			{ stage: "prod" },
+			withBogus,
+		);
+		expect(result).toMatchObject({ ok: false, code: "EXPLICIT_DENY" });
+	});
+
+	it("treats an allow as overlapping a parent deny it cannot evaluate", () => {
+		expect(scopeValuesOverlap("prod", "dev", bogus)).toBe(true);
+		const result = assertSubset(
+			[
+				{
+					action: "machine.connect",
+					scope: { stage: "prod" },
+					delegable: false,
+				},
+			],
+			[
+				{ action: "machine.connect", scope: {}, delegable: true },
+				{
+					action: "machine.connect",
+					scope: { stage: "dev" },
+					delegable: true,
+					effect: "deny",
+				},
+			],
+			withBogus,
+		);
+		expect(result).toMatchObject({
+			ok: false,
+			code: "DENY_OVERRIDE_VIOLATION",
+		});
 	});
 });

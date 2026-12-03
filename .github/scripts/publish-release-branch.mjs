@@ -8,6 +8,10 @@
  * Build and pack Better Auth workspace packages, then force-push standalone
  * artifacts to git branches for git-dependency consumers.
  *
+ * Internal runtime dependencies (core, telemetry, adapters) get release
+ * branches too and are rewritten to them (see release-deps.mjs): npm's copies
+ * are upstream builds, not this source.
+ *
  * Consumer example (package.json):
  *   "better-auth": "github:2keyapp/better-auth#release"
  *   "@better-auth/scim": "github:2keyapp/better-auth#release-scim"
@@ -24,12 +28,39 @@ import {
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { repoSlug, rewriteInternalDeps } from "./release-deps.mjs";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const root = join(__dirname, "../..");
 const configPath = join(__dirname, "../release-branch.config.json");
 const config = JSON.parse(readFileSync(configPath, "utf8"));
 const dryRun = process.argv.includes("--dry-run");
+
+function readPackageName(dir) {
+	return JSON.parse(readFileSync(join(dir, "package.json"), "utf8")).name;
+}
+
+/** Every package in this monorepo, by name. */
+const workspaceNames = new Set(
+	readdirSync(join(root, "packages"), { withFileTypes: true })
+		.filter((entry) => entry.isDirectory())
+		.map((entry) => {
+			try {
+				return readPackageName(join(root, "packages", entry.name));
+			} catch {
+				return null;
+			}
+		})
+		.filter(Boolean),
+);
+
+/** Package name → release branch, for every package this config publishes. */
+const released = new Map(
+	config.packages.map((pkg) => [
+		readPackageName(join(root, pkg.filter)),
+		pkg.branch,
+	]),
+);
 
 /** Windows: `pnpm` is often a `.cmd` shim; `execFileSync("pnpm")` needs the extension. */
 const PNPM = process.platform === "win32" ? "pnpm.cmd" : "pnpm";
@@ -53,9 +84,14 @@ function gitCapture(args, cwd) {
 
 function preparePackageJson(extractDir) {
 	const pkgJsonPath = join(extractDir, "package.json");
-	const { devDependencies: _devDependencies, ...published } = JSON.parse(
+	const { devDependencies: _devDependencies, ...packed } = JSON.parse(
 		readFileSync(pkgJsonPath, "utf8"),
 	);
+	const published = rewriteInternalDeps(packed, {
+		released,
+		workspaceNames,
+		slug: repoSlug(config.repository?.url),
+	});
 
 	if (config.repository?.url) {
 		published.repository = {
@@ -123,6 +159,10 @@ function publishPackage(pkg) {
 		console.log(
 			`[dry-run] would push ${pkgJson.name}@${pkgJson.version} to ${pkg.branch}`,
 		);
+		for (const [name, spec] of Object.entries(pkgJson.dependencies ?? {})) {
+			if (spec.startsWith("github:"))
+				console.log(`[dry-run]   ${name}: ${spec}`);
+		}
 		rmSync(workDir, { recursive: true, force: true });
 		return;
 	}

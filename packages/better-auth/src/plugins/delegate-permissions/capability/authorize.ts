@@ -1,5 +1,5 @@
 import { actionCovers } from "./action";
-import { resourceSatisfiesScope } from "./scope";
+import { resourceMatchesDeny, resourceSatisfiesScope } from "./scope";
 import type {
 	AuthorizeResult,
 	CapabilitySet,
@@ -59,7 +59,7 @@ export function authorize(
 		if (!actionCovers(grant.action, action)) {
 			continue;
 		}
-		if (resourceSatisfiesScope(resource, grant.scope, algebraFor)) {
+		if (resourceMatchesDeny(resource, grant.scope, algebraFor)) {
 			return {
 				ok: false,
 				code: "EXPLICIT_DENY",

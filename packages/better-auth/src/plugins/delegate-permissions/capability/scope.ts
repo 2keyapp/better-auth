@@ -34,6 +34,14 @@ export function pathPrefixSubset(child: string, parent: string): boolean {
 	return child.startsWith(`${parent}/`);
 }
 
+const KNOWN_ALGEBRAS: ReadonlySet<string> = new Set<ScopeAlgebra>([
+	"exact",
+	"dns_prefix",
+	"path_prefix",
+	"set",
+	"semver",
+]);
+
 function asStringList(value: string | readonly string[]): readonly string[] {
 	return typeof value === "string" ? [value] : value;
 }
@@ -94,8 +102,11 @@ export function scopeValueSubset(
 			);
 		}
 		default: {
+			// Fail closed: a catalog can name an algebra this build does not
+			// implement (typo, newer catalog). Never a subset.
 			const _exhaustive: never = algebra;
-			return _exhaustive;
+			void _exhaustive;
+			return false;
 		}
 	}
 }
@@ -143,8 +154,11 @@ export function scopeValuesOverlap(
 			return aa.some((x) => bb.some((y) => semverRangesOverlap(x, y)));
 		}
 		default: {
+			// Fail closed: with an unknown algebra assume the values overlap, so
+			// a deny on that dimension still applies.
 			const _exhaustive: never = algebra;
-			return _exhaustive;
+			void _exhaustive;
+			return true;
 		}
 	}
 }
@@ -199,6 +213,7 @@ export function scopeMapSubset(
 /**
  * Whether allowScope overlaps denyScope (child allow would authorize something
  * the deny covers). Omitted dimensions on the allow mean ALL → overlap on that dim.
+ * A dimension the catalog does not know is assumed to overlap (fail closed).
  */
 export function scopesOverlapDeny(
 	allowScope: ScopeMap,
@@ -212,7 +227,7 @@ export function scopesOverlapDeny(
 		}
 		const algebra = algebraFor(dimension);
 		if (!algebra) {
-			return false;
+			continue;
 		}
 		if (!scopeValuesOverlap(allowValue, denyValue, algebra)) {
 			return false;
@@ -239,6 +254,33 @@ export function resourceSatisfiesScope(
 			return false;
 		}
 		if (!scopeValueSubset(resourceValue, grantValue, algebra)) {
+			return false;
+		}
+	}
+	return true;
+}
+
+/**
+ * Whether an explicit deny's scope covers a resource. Like
+ * resourceSatisfiesScope, except a dimension whose algebra is unknown (to the
+ * catalog or this build) counts as covered: a deny must not lapse because the
+ * PEP cannot evaluate it.
+ */
+export function resourceMatchesDeny(
+	resource: ScopeMap,
+	denyScope: ScopeMap,
+	algebraFor: (dimension: string) => ScopeAlgebra | undefined,
+): boolean {
+	for (const [dimension, denyValue] of Object.entries(denyScope)) {
+		const resourceValue = resource[dimension];
+		if (resourceValue === undefined) {
+			return false;
+		}
+		const algebra = algebraFor(dimension);
+		if (!algebra || !KNOWN_ALGEBRAS.has(algebra)) {
+			continue;
+		}
+		if (!scopeValueSubset(resourceValue, denyValue, algebra)) {
 			return false;
 		}
 	}
