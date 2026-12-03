@@ -8,6 +8,41 @@
   },
   "packages": [
     {
+      "filter": "./packages/core",
+      "branch": "release-core",
+      "tagPrefix": "release-core-v"
+    },
+    {
+      "filter": "./packages/telemetry",
+      "branch": "release-telemetry",
+      "tagPrefix": "release-telemetry-v"
+    },
+    {
+      "filter": "./packages/drizzle-adapter",
+      "branch": "release-drizzle-adapter",
+      "tagPrefix": "release-drizzle-adapter-v"
+    },
+    {
+      "filter": "./packages/kysely-adapter",
+      "branch": "release-kysely-adapter",
+      "tagPrefix": "release-kysely-adapter-v"
+    },
+    {
+      "filter": "./packages/memory-adapter",
+      "branch": "release-memory-adapter",
+      "tagPrefix": "release-memory-adapter-v"
+    },
+    {
+      "filter": "./packages/mongo-adapter",
+      "branch": "release-mongo-adapter",
+      "tagPrefix": "release-mongo-adapter-v"
+    },
+    {
+      "filter": "./packages/prisma-adapter",
+      "branch": "release-prisma-adapter",
+      "tagPrefix": "release-prisma-adapter-v"
+    },
+    {
       "filter": "./packages/better-auth",
       "branch": "release",
       "tagPrefix": "release-better-auth-v"
